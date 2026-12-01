@@ -74,7 +74,7 @@ export async function processarTelegram(db: SupabaseClient, clinicaId: string, u
 
   const { data: liberado } = await db
     .from("canais_autorizados")
-    .select("id, nome, ativo, sessao_id")
+    .select("id, nome, ativo, sessao_id, papel")
     .eq("clinica_id", clinicaId)
     .eq("canal", "telegram")
     .eq("externo_id", chatId)
@@ -133,7 +133,7 @@ export async function processarTelegram(db: SupabaseClient, clinicaId: string, u
   }
   historico.push({ quem: "pessoa", texto: pergunta });
 
-  const resposta = await responderComoGerente(db, await contextoDaClinica(db, clinicaId, nome), historico, liberado.nome ?? nome);
+  const resposta = await responderComoGerente(db, await contextoDaClinica(db, clinicaId, nome), historico, liberado.nome ?? nome, liberado.papel ?? "equipe");
   await bot.enviar(chatId, voz ? `🎙️ "${pergunta.slice(0, 200)}"\n\n${resposta}` : resposta);
 
   if (liberado.sessao_id) {

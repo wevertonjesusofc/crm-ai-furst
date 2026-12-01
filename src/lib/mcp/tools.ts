@@ -335,13 +335,16 @@ export const TOOLS: Tool[] = [
       inicio.setHours(0, 0, 0, 0);
       const desde = inicio.toISOString();
       const hoje = desde.slice(0, 10);
-      const [msgs, convs, novos, ganhos, atrasadas] = await Promise.all([
+      const [msgs, convs, novos, ganhos, atrasadas, agenda] = await Promise.all([
         db.from("mensagens").select("conversa_id, direction").eq("clinica_id", ctx.clinicaId).gte("created_at", desde),
         db.from("conversas").select("id, channel").eq("clinica_id", ctx.clinicaId),
         db.from("deals").select("id", { count: "exact", head: true }).eq("clinica_id", ctx.clinicaId).gte("created_at", desde),
         db.from("deals").select("value").eq("clinica_id", ctx.clinicaId).eq("status", "won").gte("updated_at", desde),
         db.from("tasks").select("id", { count: "exact", head: true }).eq("clinica_id", ctx.clinicaId).eq("done", false).lt("due_date", hoje),
+        db.from("consultas").select("status").eq("clinica_id", ctx.clinicaId).eq("data", hoje),
       ]);
+      const ag = (agenda.data ?? []) as { status: string }[];
+      const conta = (st: string) => ag.filter((c) => c.status === st).length;
       const recebidas = (msgs.data ?? []).filter((m) => m.direction === "recebida");
       const conversasHoje = new Set(recebidas.map((m) => m.conversa_id));
       const canal: Record<string, number> = {};
@@ -349,6 +352,7 @@ export const TOOLS: Tool[] = [
       const valorGanho = (ganhos.data ?? []).reduce((s, d) => s + Number(d.value ?? 0), 0);
       return [
         `Resumo de hoje em ${ctx.clinicaNome}:`,
+        `- Agenda de hoje: ${ag.length} paciente${ag.length === 1 ? "" : "s"}${ag.length ? ` (${conta("confirmada")} confirmados, ${conta("agendada")} sem confirmar, ${conta("realizada")} atendidos, ${conta("faltou")} faltaram)` : ""}`,
         `- Conversas com mensagem de paciente: ${conversasHoje.size}${Object.keys(canal).length ? ` (${Object.entries(canal).map(([k, v]) => `${k}: ${v}`).join(", ")})` : ""}`,
         `- Oportunidades novas: ${novos.count ?? 0}`,
         `- Vendas ganhas hoje: ${(ganhos.data ?? []).length} (R$ ${valorGanho.toFixed(2)})`,
@@ -500,6 +504,116 @@ export const TOOLS: Tool[] = [
         ...semResposta,
         `\nSugestão: para cada caso, escreva uma mensagem curta de retomada no tom de voz da clínica e peça aprovação antes de enviar.`,
       ].join("\n");
+    },
+  },
+  {
+    name: "financeiro_da_semana",
+    description:
+      "Financeiro da clínica: quanto tem em caixa, contas a pagar e a receber nos próximos 7 dias, o que está atrasado, quanto vai faltar e o plano de ação para cobrir (cobranças atrasadas, negócios quase fechados esquecidos, orçamentos sem resposta, retornos). Use quando perguntarem de dinheiro, caixa, contas, ou 'como tá meu dia'.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (db, ctx) => {
+      const { montarResumo } = await import("@/lib/financeiro");
+      const r = await montarResumo(db, ctx.clinicaId);
+      if (r.semTabela) return r.fala;
+      const venceHoje = r.lancamentos.filter((l) => !l.pago_em && l.vencimento === new Date().toISOString().slice(0, 10));
+      const linhas = [
+        `Caixa hoje: ${brl(r.caixa)}`,
+        `A pagar em 7 dias: ${brl(r.aPagarSemana)}${r.atrasadoPagar ? ` (${brl(r.atrasadoPagar)} já atrasado)` : ""}`,
+        `A receber em 7 dias: ${brl(r.aReceberSemana)}${r.atrasadoReceber ? ` (+ ${brl(r.atrasadoReceber)} atrasado para cobrar)` : ""}`,
+        `Falta na semana: ${r.falta > 0 ? brl(r.falta) : "nada"}`,
+      ];
+      if (venceHoje.length) linhas.push(`Vence hoje: ${venceHoje.map((l) => `${l.descricao} ${brl(l.valor)} (${l.tipo === "saida" ? "pagar" : "receber"})`).join("; ")}`);
+      if (r.plano.length) {
+        linhas.push(`Plano de ação (${r.plano.length} ações, somam ${brl(r.planoTotal)}):`);
+        for (const a of r.plano) linhas.push(`- ${a.nome} · ${a.motivo} · ${brl(a.valor)}`);
+        linhas.push("Para colocar em prática, use colocar_plano_em_pratica (só depois que a pessoa disser que pode).");
+      }
+      return linhas.join("\n");
+    },
+  },
+  {
+    name: "colocar_plano_em_pratica",
+    description:
+      "Coloca em prática o plano financeiro: cria as tarefas de hoje para o time (cobrar, retomar, agendar retorno) com a mensagem pronta no histórico de cada paciente. Use SÓ depois que a pessoa disser que pode. Opcional: nomes para incluir só alguns.",
+    inputSchema: { type: "object", properties: { somente: { type: "array", items: { type: "string" }, description: "Nomes dos pacientes a incluir. Vazio = o plano todo." } } },
+    run: async (db, ctx, args) => {
+      const { montarResumo, executarPlano } = await import("@/lib/financeiro");
+      const r = await montarResumo(db, ctx.clinicaId);
+      const so = Array.isArray(args.somente) ? (args.somente as string[]).map((n) => n.toLowerCase()) : [];
+      const plano = so.length ? r.plano.filter((a) => so.some((n) => a.nome.toLowerCase().includes(n))) : r.plano;
+      const n = await executarPlano(db, ctx.clinicaId, plano);
+      return n ? `Feito: ${n} tarefas criadas para hoje, somando ${brl(plano.reduce((s, a) => s + a.valor, 0))}. As mensagens estão prontas no histórico de cada paciente.` : "Não tinha nada no plano para colocar em prática.";
+    },
+  },
+  {
+    name: "lancar_conta",
+    description: "Lança uma conta a pagar (saida) ou um valor a receber (entrada) no financeiro. Ex.: 'lança o aluguel de 8 mil dia 10'.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tipo: { type: "string", enum: ["saida", "entrada"] },
+        descricao: { type: "string" },
+        valor: { type: "number" },
+        vencimento: { type: "string", description: "AAAA-MM-DD" },
+        categoria: { type: "string" },
+        paciente: { type: "string", description: "Nome do paciente, quando for valor a receber." },
+      },
+      required: ["tipo", "descricao", "valor", "vencimento"],
+    },
+    run: async (db, ctx, args) => {
+      const valor = Number(args.valor);
+      const venc = str(args.vencimento);
+      if (!(valor > 0) || !venc || !/^\d{4}-\d{2}-\d{2}$/.test(venc)) throw new Error("Preciso do valor e da data (AAAA-MM-DD).");
+      let contactId: string | null = null;
+      const pac = str(args.paciente);
+      if (pac) {
+        const { data } = await db.from("contacts").select("id").eq("clinica_id", ctx.clinicaId).ilike("name", `%${pac}%`).limit(1).maybeSingle();
+        contactId = (data?.id as string) ?? null;
+      }
+      const { error } = await db.from("financeiro_lancamentos").insert({
+        clinica_id: ctx.clinicaId,
+        tipo: args.tipo === "entrada" ? "entrada" : "saida",
+        descricao: str(args.descricao) ?? "Conta",
+        categoria: str(args.categoria) ?? null,
+        valor,
+        vencimento: venc,
+        contact_id: contactId,
+      });
+      if (error) throw new Error(error.message);
+      return `Lançado: ${args.tipo === "entrada" ? "a receber" : "a pagar"} ${str(args.descricao)} de ${brl(valor)} para ${venc.split("-").reverse().join("/")}.`;
+    },
+  },
+  {
+    name: "marcar_conta_paga",
+    description: "Marca uma conta como paga ou um valor como recebido (procura pela descrição ou nome do paciente) e atualiza o caixa.",
+    inputSchema: { type: "object", properties: { busca: { type: "string" } }, required: ["busca"] },
+    run: async (db, ctx, args) => {
+      const b = str(args.busca) ?? "";
+      const { data } = await db
+        .from("financeiro_lancamentos")
+        .select("id, tipo, descricao, valor, contacts(name)")
+        .eq("clinica_id", ctx.clinicaId)
+        .is("pago_em", null)
+        .order("vencimento");
+      const l = (data ?? []).find((x) => `${x.descricao} ${(x.contacts as unknown as { name: string } | null)?.name ?? ""}`.toLowerCase().includes(b.toLowerCase()));
+      if (!l) return `Não achei conta em aberto com "${b}".`;
+      await db.from("financeiro_lancamentos").update({ pago_em: new Date().toISOString().slice(0, 10) }).eq("id", l.id);
+      const { data: c } = await db.from("clinicas").select("caixa_atual").eq("id", ctx.clinicaId).maybeSingle();
+      const novo = Number(c?.caixa_atual ?? 0) + (l.tipo === "entrada" ? 1 : -1) * Number(l.valor);
+      await db.from("clinicas").update({ caixa_atual: novo, caixa_atualizado_em: new Date().toISOString() }).eq("id", ctx.clinicaId);
+      return `${l.descricao} marcado como ${l.tipo === "entrada" ? "recebido" : "pago"} (${brl(Number(l.valor))}). Caixa agora: ${brl(novo)}.`;
+    },
+  },
+  {
+    name: "atualizar_caixa",
+    description: "Atualiza quanto a clínica tem em caixa hoje (saldo da conta).",
+    inputSchema: { type: "object", properties: { valor: { type: "number" } }, required: ["valor"] },
+    run: async (db, ctx, args) => {
+      const v = Number(args.valor);
+      if (!Number.isFinite(v)) throw new Error("Valor inválido.");
+      const { error } = await db.from("clinicas").update({ caixa_atual: v, caixa_atualizado_em: new Date().toISOString() }).eq("id", ctx.clinicaId);
+      if (error) throw new Error(error.message);
+      return `Caixa atualizado: ${brl(v)}.`;
     },
   },
 ];

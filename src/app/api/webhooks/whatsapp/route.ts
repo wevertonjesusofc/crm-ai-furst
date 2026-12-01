@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "crypto";
 import { serviceClient } from "@/lib/supabaseServer";
 import { registrarLead } from "@/lib/leads";
 import { lerIntegracao } from "@/lib/integracoes/servidor";
+import { membroDaEquipe, responderNoWhatsapp } from "@/lib/gerenteWhatsapp";
 
 // Webhook do WhatsApp Oficial (Cloud API da Meta).
 // GET  = verificação (a Meta manda hub.verify_token e hub.challenge).
@@ -26,6 +27,7 @@ type Msg = {
   from: string;
   type: string;
   text?: { body?: string };
+  audio?: { id?: string };
   referral?: { source_id?: string; source_type?: string; headline?: string; ctwa_clid?: string; source_url?: string };
 };
 
@@ -66,6 +68,12 @@ export async function POST(req: NextRequest) {
       }
 
       for (const m of (v.messages as Msg[] | undefined) ?? []) {
+        // Número da equipe (Sistema › Equipe e empresa): quem responde é o Gerente.
+        const membro = await membroDaEquipe(db, cid, m.from);
+        if (membro) {
+          await responderNoWhatsapp(db, cid, cfg, membro, m.from, m).catch(() => null);
+          continue;
+        }
         const texto = m.type === "text" ? m.text?.body : `[${m.type}]`;
         const ref = m.referral;
         try {

@@ -27,12 +27,15 @@ const PERMITIDAS = new Set([
   "social_selling",
 ]);
 
+// Dinheiro: só para o dono e quem tem acesso total (gestor).
+const FINANCEIRO = new Set(["financeiro_da_semana", "colocar_plano_em_pratica", "lancar_conta", "marcar_conta_paga", "atualizar_caixa"]);
+
 type Bloco = { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> };
 type MsgClaude = { role: "user" | "assistant"; content: string | Bloco[] | Record<string, unknown>[] };
 
 export type Turno = { quem: "pessoa" | "gerente"; texto: string };
 
-async function promptDoGerente(db: SupabaseClient, ctx: ContextoMcp, nomePessoa: string) {
+async function promptDoGerente(db: SupabaseClient, ctx: ContextoMcp, nomePessoa: string, veDinheiro: boolean) {
   const [{ data: ag }, { data: tom }] = await Promise.all([
     db.from("agentes").select("prompt").eq("clinica_id", ctx.clinicaId).eq("nome", "Gerente").maybeSingle(),
     db.from("conhecimento_clinica").select("conteudo").eq("clinica_id", ctx.clinicaId).eq("tipo", "tom_de_voz").maybeSingle(),
@@ -42,7 +45,15 @@ async function promptDoGerente(db: SupabaseClient, ctx: ContextoMcp, nomePessoa:
     `Você é o Gerente (IA) da clínica ${ctx.clinicaNome}. Está conversando pelo celular com ${nomePessoa || "alguém do time"}. Hoje é ${hoje}.`,
     ag?.prompt ?? "",
     "Responda como mensagem de WhatsApp: curto, direto, sem markdown pesado, no máximo uns 8 itens. Use as ferramentas para buscar números reais antes de responder; nunca invente dados.",
-    'Quando perguntarem "como tá meu dia?", use resumo_do_dia e, se fizer sentido, retornos_pendentes e giro_30_dias, e termine dizendo o que fazer primeiro.',
+    veDinheiro
+      ? [
+          'Você fala com o CEO/dono. Seja claro e simples, como um braço direito: números redondos em reais, sem jargão.',
+          'Quando perguntarem "como tá o dia da minha clínica?" (ou parecido), use resumo_do_dia e financeiro_da_semana e responda neste formato curto:',
+          "📅 Hoje: agenda e atendimentos · 💬 Pacientes: conversas e vendas · 💰 Caixa: saldo, o que vence hoje e na semana · ⚠️ Atenção: o que está atrasado · ✅ Primeiro passo: uma ação só.",
+          'Se faltar dinheiro na semana, diga quanto falta e pergunte: "Posso montar um plano pra recuperar isso?". Se a pessoa disser que pode, mostre o plano (quem, por quê, quanto) e a soma, e pergunte se coloca em prática. Só use colocar_plano_em_pratica depois do "pode".',
+          "Também lança contas, marca como pago e atualiza o caixa quando pedirem.",
+        ].join("\n")
+      : 'Quando perguntarem "como tá meu dia?", use resumo_do_dia e, se fizer sentido, retornos_pendentes e giro_30_dias, e termine dizendo o que fazer primeiro. Você não fala de valores do financeiro com esta pessoa.',
     "Você não manda mensagem para paciente por aqui. Se pedirem algo que você não consegue fazer, diga como fazer no sistema.",
     tom?.conteudo ? `Tom de voz da clínica:\n${tom.conteudo}` : "",
   ]
@@ -51,13 +62,15 @@ async function promptDoGerente(db: SupabaseClient, ctx: ContextoMcp, nomePessoa:
 }
 
 /** Gera a resposta do Gerente para a conversa (o último turno é da pessoa). */
-export async function responderComoGerente(db: SupabaseClient, ctx: ContextoMcp, historico: Turno[], nomePessoa = ""): Promise<string> {
+export async function responderComoGerente(db: SupabaseClient, ctx: ContextoMcp, historico: Turno[], nomePessoa = "", papel = "dono"): Promise<string> {
+  const veDinheiro = papel === "dono" || papel === "gestor";
+  const pode = (nome: string) => PERMITIDAS.has(nome) || (veDinheiro && FINANCEIRO.has(nome));
   const chave = await segredo(ctx.clinicaId, "ia", "anthropic_api_key");
   if (!chave) return "Ainda não tenho cérebro ligado 😅 Coloque a chave da Anthropic em Conexões › Inteligência artificial.";
 
-  const ferramentas = TOOLS.filter((t) => PERMITIDAS.has(t.name)).map(({ name, description, inputSchema }) => ({ name, description, input_schema: inputSchema }));
+  const ferramentas = TOOLS.filter((t) => pode(t.name)).map(({ name, description, inputSchema }) => ({ name, description, input_schema: inputSchema }));
   const mensagens: MsgClaude[] = historico.slice(-20).map((t) => ({ role: t.quem === "pessoa" ? "user" : "assistant", content: t.texto }));
-  const system = await promptDoGerente(db, ctx, nomePessoa);
+  const system = await promptDoGerente(db, ctx, nomePessoa, veDinheiro);
 
   for (let volta = 0; volta < MAX_VOLTAS; volta++) {
     const resp = await fetch("https://api.anthropic.com/v1/messages", {
@@ -76,7 +89,7 @@ export async function responderComoGerente(db: SupabaseClient, ctx: ContextoMcp,
     mensagens.push({ role: "assistant", content: data.content });
     const resultados: Record<string, unknown>[] = [];
     for (const p of pedidos) {
-      const ferramenta = TOOLS.find((t) => t.name === p.name && PERMITIDAS.has(t.name));
+      const ferramenta = TOOLS.find((t) => t.name === p.name && pode(t.name));
       let saida: string;
       let erro = false;
       try {
