@@ -5,7 +5,10 @@ export type NavSection = { title: string; items: NavItem[] };
 export const nav: NavSection[] = [
   {
     title: "Início",
-    items: [{ label: "Painel da clínica", href: "/inicio" }],
+    items: [
+      { label: "Painel da clínica", href: "/inicio" },
+      { label: "Financeiro", href: "/gestao/financeiro" },
+    ],
   },
   {
     title: "Pacientes",
