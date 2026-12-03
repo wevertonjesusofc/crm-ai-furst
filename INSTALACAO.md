@@ -15,7 +15,7 @@ Claude (você) ── MCP central (sua instalação) ──► MCP do Rafael ─
 
 ## 1. Banco (SQL Editor do Supabase)
 
-**Projeto novo e vazio:** rode só o arquivo `instalar_completo.sql` (tem todas as migrações, da 001 à 033, na ordem).
+**Projeto novo e vazio:** rode só o arquivo `instalar_completo.sql` (tem todas as migrações, da 001 à 031, na ordem).
 Depois, ainda no SQL Editor, crie o convite do dono (sem isso ninguém consegue se cadastrar):
 
 ```sql
@@ -49,7 +49,7 @@ Sem isso, o link de confirmação do e-mail volta para `localhost`.
 
 ## 3. Sua instalação (central) pela primeira vez
 
-1. Rode as migrações que faltam (até a 033) e crie o seu convite de dono (passo 1).
+1. Rode as migrações que faltam (até a 031) e crie o seu convite de dono (passo 1).
 2. Coloque `SUPABASE_SERVICE_ROLE_KEY` no `.env.local`.
 3. Abra `/cadastro` e crie a sua conta. Você assume a clínica desta instalação.
 4. No SQL Editor, vire administrador (troque o e-mail):

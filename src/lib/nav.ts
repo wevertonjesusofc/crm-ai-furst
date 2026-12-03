@@ -31,14 +31,6 @@ export const nav: NavSection[] = [
     ],
   },
   {
-    title: "Conteúdo",
-    items: [
-      { label: "Organograma da esteira", href: "/conteudo/organograma" },
-      { label: "Linha editorial", href: "/conteudo/linha-editorial" },
-      { label: "Esteira do mês", href: "/conteudo" },
-    ],
-  },
-  {
     title: "Agentes IA",
     items: [
       { label: "Organograma", href: "/agentes/organograma" },
